@@ -225,11 +225,18 @@ def parse_args(argv=None):
         "--crossing-margin",
         type=float,
         default=0.1,
-        help="Score (shoulder widths) above which limbs are crossed.",
+        help="Score above which limbs are crossed: closest wrist nearer than 0.5 - margin shoulder widths "
+        "to the opposite shoulder.",
     )
     parser.add_argument("--crossing-min-duration", type=float, default=2.0, help="Seconds limbs stay crossed per cue.")
     parser.add_argument(
         "--crossing-max-gap", type=float, default=0.5, help="Seconds limbs may go unseen without ending a crossing."
+    )
+    parser.add_argument(
+        "--crossing-end-hold",
+        type=float,
+        default=0.5,
+        help="Seconds limbs must look uncrossed before a crossing ends (0 = the first uncrossed frame).",
     )
     parser.add_argument("--pose-model", default="lite", choices=["lite", "full", "heavy"], help="MediaPipe pose size.")
     parser.add_argument("--min-confidence", type=float, default=0.3)
@@ -289,6 +296,7 @@ def main(argv=None) -> dict:
                 args.min_confidence,
                 min_duration=args.crossing_min_duration,
                 max_gap_duration=args.crossing_max_gap,
+                end_duration=args.crossing_end_hold,
             )
         )
 

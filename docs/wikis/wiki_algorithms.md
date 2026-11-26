@@ -133,7 +133,7 @@ Two algorithms support tracking blink/closure states and dynamics from facial la
 
 ## Body Crossing
 
-- **`body_crossing`** (`body_crossing` component): Measures, along the shoulder line, how far the left and right wrists (arms) and knees or ankles (legs) have swapped sides across the body, in shoulder widths, and marks the limbs crossed where it is above a margin, with gap filling and minimum-duration filtering.
+- **`body_crossing`** (`body_crossing` component): Measures, along the shoulder line and in shoulder widths, how close each wrist (arms) and each knee or ankle (legs) has come to the opposite shoulder, and marks the limbs crossed where the closest one is nearer than 0.5 minus a margin, with gap filling and minimum-duration filtering.
 
 ## Hand Fidgeting
 

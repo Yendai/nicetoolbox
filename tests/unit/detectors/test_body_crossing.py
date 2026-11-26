@@ -62,13 +62,13 @@ def test_resolve_body_indices_raises_on_missing_labels():
 
 def test_uncrossed_scores_are_negative():
     arm, leg = crossing_utils.calculate_crossing_scores(_pose())
-    np.testing.assert_allclose(arm, -1.0)  # wrists two shoulder halves apart
-    np.testing.assert_allclose(leg, -0.8)  # the knees and ankles are both 1.6 apart
+    np.testing.assert_allclose(arm, -0.5)  # each wrist a full shoulder width from the opposite shoulder
+    np.testing.assert_allclose(leg, -0.4)  # knees and ankles 0.9 shoulder widths from the opposite shoulder
 
 
 def test_folded_arms_score_positive():
     arm, leg = crossing_utils.calculate_crossing_scores(_pose(**FOLDED_ARMS))
-    np.testing.assert_allclose(arm, 0.9)
+    np.testing.assert_allclose(arm, 0.45)  # each wrist 0.05 shoulder widths from the opposite shoulder
     assert leg < 0
 
 
@@ -76,7 +76,7 @@ def test_crossed_knees_and_crossed_ankles_score_positive():
     _, knee_over_knee = crossing_utils.calculate_crossing_scores(_pose(**CROSSED_LEGS))
     _, ankles = crossing_utils.calculate_crossing_scores(_pose(**CROSSED_ANKLES))
     assert knee_over_knee > 0.1  # the ankle carries it; the knees alone are still in order
-    np.testing.assert_allclose(ankles, 0.3)
+    np.testing.assert_allclose(ankles, 0.15)
 
 
 def test_hands_clasped_in_the_lap_stay_below_margin():
@@ -108,10 +108,23 @@ def test_leg_score_uses_whichever_pair_was_seen():
     pose = _pose(**CROSSED_ANKLES)
     pose["left_knee"][:] = np.nan
     _, leg = crossing_utils.calculate_crossing_scores(pose)
-    np.testing.assert_allclose(leg, 0.3)
-    pose["left_ankle"][:] = np.nan
+    np.testing.assert_allclose(leg, 0.15)
+    for name in ("right_knee", "left_ankle", "right_ankle"):
+        pose[name][:] = np.nan
     _, leg = crossing_utils.calculate_crossing_scores(pose)
     assert np.isnan(leg)
+
+
+def test_one_arm_across_the_body_counts():
+    # Right hand gripping the left upper arm; the left hand rests on its own thigh.
+    arm, _ = crossing_utils.calculate_crossing_scores(_pose(right_wrist=(0.9, 1.5)))
+    np.testing.assert_allclose(arm, 0.45)
+
+
+def test_side_distances_per_point():
+    arm, leg = crossing_utils.calculate_side_distances(_pose(**FOLDED_ARMS))
+    np.testing.assert_allclose(arm, [0.05, 0.05])  # right wrist, left wrist
+    np.testing.assert_allclose(leg, [0.9, 0.9, 0.9, 0.9])  # right knee, left knee, right ankle, left ankle
 
 
 def _session(*poses) -> np.ndarray:
@@ -161,7 +174,7 @@ def test_compute_marks_crossed_frames():
     score = out.get("body_crossing", "crossing_score")
     state = out.get("body_crossing", "crossing_state")
     assert score.axes.labels == ["arms", "legs"]
-    np.testing.assert_allclose(score.data[0, 0, :, 0], [-1.0, 0.9, 0.9])
+    np.testing.assert_allclose(score.data[0, 0, :, 0], [-0.5, 0.45, 0.45])
     np.testing.assert_array_equal(state.data[0, 0], [[0, 0], [1, 0], [1, 1]])
 
 
@@ -176,7 +189,8 @@ def test_compute_min_duration_drops_passing_hands():
 def test_compute_keeps_missing_limbs_as_nan_and_fills_short_gaps():
     folded = _pose(**FOLDED_ARMS)
     body = _session(folded, folded, folded, folded)
-    body[0, 0, 1, LABELS.index("left_wrist"), 2] = 0.0  # wrist lost in frame 1
+    body[0, 0, 1, LABELS.index("left_wrist"), 2] = 0.0  # both wrists lost in frame 1
+    body[0, 0, 1, LABELS.index("right_wrist"), 2] = 0.0
 
     unfilled = _detector(body).compute().get("body_crossing", "crossing_state").data
     assert np.isnan(unfilled[0, 0, 1, 0])

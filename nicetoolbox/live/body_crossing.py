@@ -19,14 +19,17 @@ class LiveBodyCrossing:
     Args:
         parts (tuple): Which limb pairs raise cues: "arms", "legs", or both. Scores are computed
             for both either way.
-        margin (float): Crossing score (shoulder widths) above which limbs count as crossed
-            (uncrossed about -1, folded arms about +0.5 to +1).
+        margin (float): Crossing score above which limbs count as crossed: the closest wrist (or
+            knee, ankle) is nearer than 0.5 - margin shoulder widths to the opposite shoulder.
+            Uncrossed arms score about -0.5, arms folded under the elbows about +0.45.
         min_confidence (float): Points below this confidence count as missing.
         min_width_ratio (float): Shoulder width / torso length below which the person is too
             side-on to judge and the frame is unknown.
         min_duration (float): Seconds the limbs must stay crossed before a cue starts.
         max_gap_duration (float): Seconds the limbs may go unseen inside a crossing without
             ending it. Folded arms often hide a wrist, so some tolerance is needed.
+        end_duration (float): Seconds the limbs must look clearly uncrossed before a crossing
+            ends, so one jittery frame does not split it.
     """
 
     behaviour = "body_crossing"
@@ -40,12 +43,13 @@ class LiveBodyCrossing:
         min_width_ratio: float = 0.35,
         min_duration: float = 2.0,
         max_gap_duration: float = 0.5,
+        end_duration: float = 0.5,
     ):
         self.parts = tuple(parts)
         self.margin = margin
         self.min_confidence = min_confidence
         self.min_width_ratio = min_width_ratio
-        self.cues = SustainedCue(self.behaviour, min_duration, max_gap_duration)
+        self.cues = SustainedCue(self.behaviour, min_duration, max_gap_duration, end_duration)
 
     def update(self, observation: Observation, timestamp: float, frame: int):
         """

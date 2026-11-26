@@ -10,7 +10,8 @@ toolbox's own scoring function:
 - **Hand closure**: the batch `hand_closure` finger extension ratio. A cue starts when a fist has
   been held for `--hand-min-duration` (default 0.5 s).
 - **Arm and leg crossing** (`--detect arms`, `legs`, or both): the batch `body_crossing` score, which
-  turns positive when the wrists (arms) or the knees or ankles (legs) swap sides across the body.
+  turns positive when any one wrist (arms), or any knee or ankle (legs), comes within half a
+  shoulder width of the opposite shoulder. One arm held across the body counts.
   A cue starts when the limbs have stayed crossed for `--crossing-min-duration` (default 2 s).
 
 The loop flags observable behaviour only (eyes or a hand held closed, limbs held crossed). It does not infer emotions.
@@ -56,17 +57,19 @@ around where the client sits so the face model only looks there (hands still use
 ## Arm crossing
 
 Stand or sit facing the camera with both shoulders and both wrists in view. With `--show`, the
-overlay prints the arm score next to the left shoulder: about -1 or lower with the arms at the
-sides, above 0 once the wrists have swapped sides, and `CROSSED` once that has lasted
-`--crossing-min-duration`. Things to know:
+overlay prints the arm score next to the left shoulder: about -0.5 with the arms at the sides,
+above 0 once a wrist has passed the body's midline, about +0.45 with the arms folded, and
+`CROSSED` once that has lasted `--crossing-min-duration`. Things to know:
 
 - A webcam preview that looks like a mirror may still deliver unmirrored frames. Crossing does
   not depend on it: swapping left and right swaps both the shoulders and the wrists, and the
   score stays the same.
-- Folded arms often hide a wrist under the other arm. The pose model then lowers that point's
-  confidence and the frame is unknown. `--crossing-max-gap` (default 0.5 s) lets a crossing
-  survive such dropouts; a frame where the arms are clearly uncrossed still ends it at once. If
-  the cue keeps dropping, try `--min-confidence 0.1` or `--pose-model full`.
+- Folded arms often hide a wrist under the other arm. Each wrist is judged on its own, so the
+  other wrist keeps the crossing seen, even when the hidden one is lost or guessed back on its own
+  side. If both are lost, `--crossing-max-gap` (default 0.5 s) bridges the dropout.
+- `--crossing-end-hold` (default 0.5 s): the arms must look uncrossed for this long before a
+  crossing ends, so one jittery frame does not split it. The end cue arrives that much later.
+  If the cue still drops, try `--pose-model full`.
 - A person turned side-on (shoulders much narrower than the torso is long) is unknown.
 - The margin (`--crossing-margin`, default 0.1) and durations are starting guesses.
 
@@ -159,4 +162,6 @@ kept run is marked from its first frame. Live, the state turns on once the behav
 lasted that long, and turns off on the first frame it stops or is not seen. A face or hand that
 drops out of tracking for one frame therefore ends the cue. The crossing detector is the
 exception: like the batch detector's gap filling, it holds a crossing through up to
-`--crossing-max-gap` seconds of unseen limbs.
+`--crossing-max-gap` seconds of unseen limbs, and through up to `--crossing-end-hold` seconds of
+limbs that look uncrossed. The batch detector has no end hold of its own: its gap filling and
+min duration play that role after the fact.

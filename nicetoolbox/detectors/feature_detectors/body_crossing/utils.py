@@ -36,26 +36,64 @@ def resolve_body_indices(labels: list[str]) -> dict[str, int]:
     return {name: position[name] for name in REQUIRED_POINTS}
 
 
+def calculate_side_distances(points: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """
+    How close each wrist, knee and ankle has come to the opposite shoulder, one limb at a time.
+
+    The body's left-right axis is the line from the right shoulder to the left shoulder. For each
+    point the distance is measured along that axis to the shoulder on the other side of the body,
+    as an absolute value, in shoulder widths:
+
+        distance = |dot(point - opposite_shoulder, unit(left_shoulder - right_shoulder))| / shoulder_width
+
+    A wrist resting on its own thigh is about 1 shoulder width from the opposite shoulder. A wrist
+    folded under the opposite elbow is close to 0. The body's midline is at 0.5. Measuring along the
+    shoulder axis keeps a tilted or leaning body measured across itself, and dividing by the
+    shoulder width makes the distance independent of camera distance.
+
+    Each point is judged on its own, so one wrist that is hidden, or guessed back on its own side,
+    cannot undo a crossing the other wrist still shows.
+
+    Args:
+        points (dict): keypoint name -> (..., 2) coordinates, NaN where the point was not seen.
+
+    Returns:
+        tuple: (arm_distances, leg_distances). arm_distances is (..., 2) for the right and the left
+        wrist; leg_distances is (..., 4) for the right knee, left knee, right ankle, left ankle.
+        NaN where the point or the shoulders were not seen.
+    """
+    across = points["left_shoulder"] - points["right_shoulder"]
+    width = np.linalg.norm(across, axis=-1)
+    width = np.where(width == 0, np.nan, width)
+    unit = across / width[..., np.newaxis]
+
+    def distance(name, opposite_shoulder):
+        offset = points[name] - points[opposite_shoulder]
+        return np.abs(np.sum(offset * unit, axis=-1)) / width
+
+    def sides(left_name, right_name):
+        return [distance(right_name, "left_shoulder"), distance(left_name, "right_shoulder")]
+
+    arm = np.stack([d for pair in ARM_PAIRS for d in sides(*pair)], axis=-1)
+    leg = np.stack([d for pair in LEG_PAIRS for d in sides(*pair)], axis=-1)
+    return arm, leg
+
+
 def calculate_crossing_scores(
     points: dict[str, np.ndarray], min_width_ratio: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Calculate how far the arms and the legs are crossed over the body.
 
-    The body's left-right axis is the line from the right shoulder to the left shoulder. For a
-    left/right pair of points (two wrists, two knees, two ankles) the score is how far the right
-    point lies to the left of the left point along that axis, in shoulder widths:
+    Takes the closest any single point has come to the opposite shoulder (see
+    calculate_side_distances) and turns it into a score that rises with crossing:
 
-        score = dot(right_point - left_point, unit(left_shoulder - right_shoulder)) / shoulder_width
+        score = 0.5 - min(distances)
 
-    Uncrossed limbs keep each point on its own side, so the score is negative (wrists resting on
-    the thighs are about -1). When the limbs cross the body's midline, the order flips and the
-    score turns positive. Folded arms put each wrist by the opposite elbow, about +0.5 to +1.
-    Projecting on the shoulder axis means a tilted or leaning body is still measured across
-    itself, and dividing by the shoulder width makes the score independent of camera distance.
-
-    The leg score is the larger of the knee and the ankle score, so it catches both a knee
-    crossed over the other knee (the ankle swings across) and ankles crossed under the chair.
+    so one arm across the body counts as arms crossed, and one knee or ankle across counts as
+    legs crossed. A limb pair counts as crossed when its score is above `margin`, which is the same
+    as its closest point being nearer than 0.5 - margin shoulder widths to the opposite shoulder.
+    Uncrossed arms score about -0.5, arms folded under the elbows about +0.45.
 
     Args:
         points (dict): keypoint name -> (..., 2) coordinates, NaN where the point was not seen.
@@ -64,24 +102,20 @@ def calculate_crossing_scores(
             no shoulder width, which would blow up the score. Frames without hips are not checked.
 
     Returns:
-        tuple: (arm_score, leg_score), each of shape points[...].shape[:-1].
+        tuple: (arm_score, leg_score), each of shape points[...].shape[:-1]; NaN only when none of
+        that limb pair's points were seen.
     """
-    across = points["left_shoulder"] - points["right_shoulder"]
-    width = np.linalg.norm(across, axis=-1)
-    width = np.where(width == 0, np.nan, width)
-    unit = across / width[..., np.newaxis]
+    arm_distances, leg_distances = calculate_side_distances(points)
 
-    def pair_score(left_name, right_name):
-        offset = points[right_name] - points[left_name]
-        return np.sum(offset * unit, axis=-1) / width
+    def closest(distances):
+        seen = ~np.isnan(distances)
+        return np.where(seen.any(axis=-1), np.min(np.where(seen, distances, np.inf), axis=-1), np.nan)
 
-    arm_score = pair_score(*ARM_PAIRS[0])
-    leg_scores = np.stack([pair_score(left, right) for left, right in LEG_PAIRS], axis=-1)
-    # Larger of knee and ankle; NaN only when neither pair was seen.
-    seen = ~np.isnan(leg_scores)
-    leg_score = np.where(seen.any(axis=-1), np.max(np.where(seen, leg_scores, -np.inf), axis=-1), np.nan)
+    arm_score = 0.5 - closest(arm_distances)
+    leg_score = 0.5 - closest(leg_distances)
 
     if min_width_ratio > 0.0:
+        width = np.linalg.norm(points["left_shoulder"] - points["right_shoulder"], axis=-1)
         shoulder_mid = (points["left_shoulder"] + points["right_shoulder"]) / 2
         hip_mid = (points["left_hip"] + points["right_hip"]) / 2
         torso = np.linalg.norm(shoulder_mid - hip_mid, axis=-1)
@@ -112,7 +146,7 @@ def plot_body_crossing(viz_folder, crossing_score, crossing_state, subjects_desc
                     frames, 0, 1, where=crossed, color=color, alpha=0.15, transform=ax.get_xaxis_transform()
                 )
             ax.axhline(margin, color="red", linestyle="--", label=f"margin {margin}")
-            ax.set_ylabel("Crossing score (shoulder widths)")
+            ax.set_ylabel("Crossing score (0.5 - closest distance)")
             ax.set_title(f"Arm and leg crossing - {subject_name} ({camera_name}), shaded = crossed")
             ax.grid(True, linestyle="--", alpha=0.5)
             ax.legend(loc="upper right")
