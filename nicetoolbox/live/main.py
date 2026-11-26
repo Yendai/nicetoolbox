@@ -224,7 +224,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--crossing-margin",
         type=float,
-        default=0.1,
+        default=0.05,
         help="Score above which limbs are crossed: closest wrist nearer than 0.5 - margin shoulder widths "
         "to the opposite shoulder.",
     )

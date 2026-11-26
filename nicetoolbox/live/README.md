@@ -71,7 +71,7 @@ above 0 once a wrist has passed the body's midline, about +0.45 with the arms fo
   crossing ends, so one jittery frame does not split it. The end cue arrives that much later.
   If the cue still drops, try `--pose-model full`.
 - A person turned side-on (shoulders much narrower than the torso is long) is unknown.
-- The margin (`--crossing-margin`, default 0.1) and durations are starting guesses.
+- The margin (`--crossing-margin`, default 0.05: crossed within 0.45 shoulder widths of the opposite shoulder) and durations are starting guesses.
 
 ## Eye threshold
 

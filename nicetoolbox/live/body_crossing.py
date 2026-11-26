@@ -38,7 +38,7 @@ class LiveBodyCrossing:
     def __init__(
         self,
         parts=("arms",),
-        margin: float = 0.1,
+        margin: float = 0.05,
         min_confidence: float = 0.3,
         min_width_ratio: float = 0.35,
         min_duration: float = 2.0,

@@ -81,7 +81,7 @@ def test_crossed_knees_and_crossed_ankles_score_positive():
 
 def test_hands_clasped_in_the_lap_stay_below_margin():
     arm, _ = crossing_utils.calculate_crossing_scores(_pose(left_wrist=(0.05, 2.5), right_wrist=(-0.05, 2.5)))
-    assert arm < 0.1
+    assert arm < 0.05
 
 
 def test_score_ignores_scale_shift_and_tilt():
