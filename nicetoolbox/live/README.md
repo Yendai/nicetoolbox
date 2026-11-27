@@ -10,7 +10,8 @@ toolbox's own scoring function:
 - **Hand closure**: the batch `hand_closure` finger extension ratio. A cue starts when a fist has
   been held for `--hand-min-duration` (default 0.5 s).
 - **Arm and leg crossing** (`--detect arms`, `legs`, or both): the batch `body_crossing` score, which
-  turns positive when the wrists (arms) or the knees or ankles (legs) swap sides across the body.
+  turns positive when any one wrist (arms), or any knee or ankle (legs), comes within half a
+  shoulder width of the opposite shoulder. One arm held across the body counts.
   A cue starts when the limbs have stayed crossed for `--crossing-min-duration` (default 2 s).
 
 The loop flags observable behaviour only (eyes or a hand held closed, limbs held crossed). It does not infer emotions.
@@ -34,6 +35,7 @@ From the repository root:
 envs/live/bin/python -m nicetoolbox.live --source 0 --show                     # webcam 0, eyes, overlay (q quits)
 envs/live/bin/python -m nicetoolbox.live --source 0 --detect eyes,hands        # both detectors
 envs/live/bin/python -m nicetoolbox.live --source 0 --detect arms --show       # crossed arms, overlay
+envs/live/bin/python -m nicetoolbox.live --source 0 --detect arms --ui         # web page + wristband
 envs/live/bin/python -m nicetoolbox.live --source clip.mp4 --out-dir out       # video, writes logs
 envs/live/bin/python -m nicetoolbox.live --source 0 --face-roi 400,100,500,500 # wide room camera
 envs/live/bin/python -m nicetoolbox.live --backend rtmlib --device cuda --source 0
@@ -55,19 +57,21 @@ around where the client sits so the face model only looks there (hands still use
 ## Arm crossing
 
 Stand or sit facing the camera with both shoulders and both wrists in view. With `--show`, the
-overlay prints the arm score next to the left shoulder: about -1 or lower with the arms at the
-sides, above 0 once the wrists have swapped sides, and `CROSSED` once that has lasted
-`--crossing-min-duration`. Things to know:
+overlay prints the arm score next to the left shoulder: about -0.5 with the arms at the sides,
+above 0 once a wrist has passed the body's midline, about +0.45 with the arms folded, and
+`CROSSED` once that has lasted `--crossing-min-duration`. Things to know:
 
 - A webcam preview that looks like a mirror may still deliver unmirrored frames. Crossing does
   not depend on it: swapping left and right swaps both the shoulders and the wrists, and the
   score stays the same.
-- Folded arms often hide a wrist under the other arm. The pose model then lowers that point's
-  confidence and the frame is unknown. `--crossing-max-gap` (default 0.5 s) lets a crossing
-  survive such dropouts; a frame where the arms are clearly uncrossed still ends it at once. If
-  the cue keeps dropping, try `--min-confidence 0.1` or `--pose-model full`.
+- Folded arms often hide a wrist under the other arm. Each wrist is judged on its own, so the
+  other wrist keeps the crossing seen, even when the hidden one is lost or guessed back on its own
+  side. If both are lost, `--crossing-max-gap` (default 0.5 s) bridges the dropout.
+- `--crossing-end-hold` (default 0.5 s): the arms must look uncrossed for this long before a
+  crossing ends, so one jittery frame does not split it. The end cue arrives that much later.
+  If the cue still drops, try `--pose-model full`.
 - A person turned side-on (shoulders much narrower than the torso is long) is unknown.
-- The margin (`--crossing-margin`, default 0.1) and durations are starting guesses.
+- The margin (`--crossing-margin`, default 0.05: crossed within 0.45 shoulder widths of the opposite shoulder) and durations are starting guesses.
 
 ## Eye threshold
 
@@ -78,6 +82,62 @@ closed. By default each eye is judged against its own recent past instead: close
 unknown for the first second, while that history builds up. Pass `--eye-relative 0` to use the
 fixed `--eye-threshold` (default 0.1, as in the batch config). If someone keeps their eyes closed
 for most of a minute, the baseline drifts down with them and the cue ends; tune on annotated clips.
+
+## Web page and wristband (`--ui`)
+
+```bash
+envs/live/bin/python -m nicetoolbox.live --source 0 --detect all --ui
+```
+
+This prints `Web page: http://127.0.0.1:8765/`. Open it in **Chrome or Edge** on the same computer.
+The page shows the camera with the overlay, the band's 2 x 3 grid of cues (lit while on), frame
+rate and delay, and a log. **Connect band** pairs with the wristband over Bluetooth LE; after that
+every cue change is sent to the band. Click a cell to feel its pattern; **Test all motors** runs
+dots 1 to 6 in turn, **Test status motor** buzzes the status motor.
+
+How the pieces talk:
+
+```
+camera -> Python live loop --(Server-Sent Events, 127.0.0.1)--> page in Chrome --(Web Bluetooth)--> XIAO nRF52840 -> 6 motors
+```
+
+- **The cue matrix** (`cue_matrix.py`, laid out by [`cue_matrix.toml`](cue_matrix.toml), or your own
+  file with `--cue-config`) decides which detector cues light which cell and what pattern a cell
+  plays when it turns on. The default grid:
+
+  | | Column 1 | Column 2 | Column 3 |
+  |---|---|---|---|
+  | **Row 1** | 11 Eyes closed | 12 Arms crossed | 13 Hand closed |
+  | **Row 2** | 21 Gaze broken | 22 Legs crossed | 23 Fidgeting |
+
+  Gaze and fidgeting have no live detector yet, so cells 21 and 23 stay off until one exists.
+- A cell is on while any of its cues is active (any person, any matching part). When it turns
+  on, its pattern goes to the band as one packet (`P...`); when anything changes, the new state of
+  all cells follows (`M...`). Turning off sends no buzz (change-only). Optional reminders replay a
+  pattern while a cell stays on (`repeat_every` in the config).
+- Python needs no Bluetooth library. The page writes each command, ending in a newline, to the
+  band's Nordic UART service in 20-byte pieces (phone apps such as nRF Connect can send test
+  commands too).
+- While connected the page sends a heartbeat `H` every 10 s as long as frames are arriving; if the
+  band hears nothing for 30 s, or the page disappears without saying goodbye, it buzzes the status
+  motor three times and turns its LED red, so a stalled system is never silent.
+- The server listens on 127.0.0.1 only: the video shows clients and must not reach the network.
+
+Band firmware: [`band/band_receiver/band_receiver.ino`](band/band_receiver/band_receiver.ino)
+(Arduino IDE, board "Seeed XIAO nRF52840" from the non-mbed "Seeed nRF52 Boards" package). The
+band plays whatever pattern it is sent, so new patterns need no new firmware. The same commands
+work from the Serial Monitor at 115200 baud with the line ending set to "Newline".
+
+| Command (one line) | Band does |
+|---|---|
+| `P010000:200,150;010000:200,0` | Play a pattern. Each step: 6 dots (row 1 then row 2, `1` = on) for *on* ms, then all off for *off* ms. Up to 16 steps; up to 4 patterns wait their turn |
+| `M010000` | The current state of all cells (no buzz) |
+| `T` / `S` | Test dots 1 to 6 in turn / the status motor |
+| `H` | Heartbeat; after the first one, 30 s of silence is a fault |
+| `X` | The page disconnects on purpose: no fault buzz |
+| `?` | Print state |
+
+Dots 1 to 6 (cells 11, 12, 13, 21, 22, 23) are pins D0, D1, D3, D4, D5, D8; the status motor is D9.
 
 ## What the latency numbers mean
 
@@ -116,4 +176,6 @@ kept run is marked from its first frame. Live, the state turns on once the behav
 lasted that long, and turns off on the first frame it stops or is not seen. A face or hand that
 drops out of tracking for one frame therefore ends the cue. The crossing detector is the
 exception: like the batch detector's gap filling, it holds a crossing through up to
-`--crossing-max-gap` seconds of unseen limbs.
+`--crossing-max-gap` seconds of unseen limbs, and through up to `--crossing-end-hold` seconds of
+limbs that look uncrossed. The batch detector has no end hold of its own: its gap filling and
+min duration play that role after the fact.

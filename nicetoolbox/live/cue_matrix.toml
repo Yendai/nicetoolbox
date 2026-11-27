@@ -1,0 +1,66 @@
+# How live cues are organised on the wristband, and what the band is sent for each one.
+#
+# The band has 2 rows x 3 columns of motors ("dots"). Each cell below owns one dot and lists the
+# detector cues that light it. A cell is "on" while any of its cues is active (any person, any
+# matching part). When a cell turns on, its pattern is sent to the band as one packet; when it
+# turns off, only the new on/off state is sent (change-only: no buzz).
+#
+# Cell numbers are row then column: 11 = row 1, column 1 ... 23 = row 2, column 3.
+# Dots in a pattern are written as 6 characters, row 1 then row 2, 1 = motor on:
+#
+#     "100000" = cell 11      "000100" = cell 21
+#     "010000" = cell 12      "000010" = cell 22
+#     "001000" = cell 13      "000001" = cell 23
+#
+# The band maps those 6 positions to dots 1-6 = pins D0, D1, D3, D4, D5, D8 (see band_receiver.ino).
+# Which physical end of the band is row 1 (elbow or hand side) is decided by the wiring: check it
+# once with the page's grid buttons.
+#
+# Patterns: a list of steps. Each step turns on `dots` for `on` ms, then all motors off for `off` ms.
+# `dots = "cell"` means this cell's own dot. At most 16 steps per pattern. Timings are starting
+# guesses to tune with Panashe.
+
+[device]
+rows = 2
+cols = 3
+
+# Seconds between reminders while a cell stays on (0 = buzz only when it turns on).
+repeat_every = 0
+
+[[cells]]
+cell = 11
+label = "Eyes closed"
+cues = [{ behaviour = "eye_closure", part = "*" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]
+
+[[cells]]
+cell = 12
+label = "Arms crossed"
+cues = [{ behaviour = "body_crossing", part = "arms" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]
+
+[[cells]]
+cell = 13
+label = "Hand closed"
+cues = [{ behaviour = "hand_closure", part = "*" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]
+
+[[cells]]
+cell = 21
+label = "Gaze broken"
+# No live gaze detector yet: this cell stays off until one emits "gaze_break" cues.
+cues = [{ behaviour = "gaze_break", part = "*" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]
+
+[[cells]]
+cell = 22
+label = "Legs crossed"
+cues = [{ behaviour = "body_crossing", part = "legs" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]
+
+[[cells]]
+cell = 23
+label = "Fidgeting"
+# No live fidget detector yet: this cell stays off until one emits "hand_fidgeting" cues.
+cues = [{ behaviour = "hand_fidgeting", part = "*" }]
+pattern = [{ dots = "cell", on = 200, off = 150 }, { dots = "cell", on = 200 }]

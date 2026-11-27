@@ -39,6 +39,7 @@ class _Run:
         self.start = None  # stream time of the first frame in the current run
         self.active = False  # True once the run has lasted min_duration and a cue started
         self.last_seen = None  # stream time of the last frame the behaviour was seen
+        self.absent_since = None  # stream time the behaviour was first clearly absent, while the run holds
 
 
 class SustainedCue:
@@ -51,13 +52,19 @@ class SustainedCue:
         max_gap_duration (float): Seconds the signal may be unknown in the middle of a run without
             ending it (0 = any unknown frame ends the run). The live counterpart of the batch
             detectors' gap filling: a brief tracking dropout does not restart the count or end
-            the cue. A frame where the behaviour is clearly absent still ends the run at once.
+            the cue.
+        end_duration (float): Seconds the behaviour must stay clearly absent before the run ends
+            (0 = the first absent frame ends it). Hysteresis: a frame or two that jitter below the
+            threshold do not end a cue that is still going on. The end is then reported on the
+            frame that completes end_duration, so it arrives that much later. Absent frames never
+            start a cue.
     """
 
-    def __init__(self, behaviour: str, min_duration: float, max_gap_duration: float = 0.0):
+    def __init__(self, behaviour: str, min_duration: float, max_gap_duration: float = 0.0, end_duration: float = 0.0):
         self.behaviour = behaviour
         self.min_duration = min_duration
         self.max_gap_duration = max_gap_duration
+        self.end_duration = end_duration
         self._runs: dict[tuple[int, str], _Run] = {}
         self._seen: set = set()
 
@@ -80,15 +87,22 @@ class SustainedCue:
         if np.isnan(present) and run.start is not None and timestamp - run.last_seen <= self.max_gap_duration + 1e-6:
             # A short dropout inside a run: hold the run and the cue, but report the frame as unknown.
             return np.nan
+        if present == 0 and run.start is not None and self.end_duration > 0:
+            # Clearly absent inside a run: hold it until the absence has lasted end_duration.
+            if run.absent_since is None:
+                run.absent_since = timestamp
+            if timestamp - run.absent_since < self.end_duration - 1e-6:
+                return 1.0 if run.active else 0.0
         if np.isnan(present) or present == 0:
             if run.active:
                 events.append(CueEvent(self.behaviour, person, part, "end", timestamp, frame, run.start))
-            run.start, run.active = None, False
+            run.start, run.active, run.absent_since = None, False, None
             return np.nan if np.isnan(present) else 0.0
 
         if run.start is None:
             run.start = timestamp
         run.last_seen = timestamp
+        run.absent_since = None
         # The tolerance keeps float timestamps (e.g. 0.7 - 0.2) from missing the boundary.
         if not run.active and timestamp - run.start >= self.min_duration - 1e-6:
             run.active = True
