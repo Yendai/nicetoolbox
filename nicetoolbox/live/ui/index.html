@@ -30,8 +30,13 @@
   section + section { margin-top: 16px; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; }
   #video { width: 100%; max-height: 75vh; object-fit: contain; border-radius: 6px; background: #000; min-height: 200px; display: block; }
-  #cue { font-size: 26px; font-weight: 600; padding: 18px; border-radius: 8px; text-align: center; background: var(--idle-bg); }
-  #cue.on { background: var(--cue-bg); color: var(--cue); }
+  #grid { display: grid; gap: 8px; }
+  #grid button { min-height: 72px; padding: 8px; text-align: left; background: var(--idle-bg); border-color: transparent; display: flex; flex-direction: column; justify-content: space-between; }
+  #grid button .num { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #grid button .name { font-weight: 600; }
+  #grid button.on { background: var(--cue-bg); color: var(--cue); border-color: var(--cue); }
+  #grid button.on .num { color: var(--cue); }
+  #grid button:disabled { opacity: 1; cursor: default; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -61,8 +66,10 @@
   </div>
   <div>
     <section>
-      <h2>Arms</h2>
-      <div id="cue" role="status" aria-live="polite">Not crossed</div>
+      <h2>Cues on the band</h2>
+      <div id="grid"></div>
+      <p id="cueSummary" class="note" role="status" aria-live="polite">No cue on.</p>
+      <p class="note">Each cell is one motor. With the band connected, click a cell to feel its pattern.</p>
     </section>
     <section>
       <h2>Wristband</h2>
@@ -71,9 +78,8 @@
         <button id="disconnect" disabled>Disconnect</button>
       </div>
       <div class="row">
-        <button id="testDot" disabled>Test buzz</button>
+        <button id="testDot" disabled>Test all motors</button>
         <button id="testStatus" disabled>Test status motor</button>
-        <button id="fakeCue" disabled>Send arms cue</button>
       </div>
       <label><input type="checkbox" id="forward" checked> Send cues to the band</label>
       <p id="btNote" class="note"></p>
@@ -99,11 +105,13 @@ const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";  // we write commands her
 const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";  // the band answers here
 const BAND_NAME = "HapticBand";
 const HEARTBEAT_MS = 10000;   // the band faults after 30 s without a message
+const CHUNK = 20;             // bytes per Bluetooth write: the smallest packet every link allows
 
 const $ = (id) => document.getElementById(id);
 let device = null, rx = null, writeChain = Promise.resolve();
 let lastStatusAt = 0;
-const crossed = new Set();   // people whose arms-crossed cue is on
+let grid = null;              // layout from the live loop (cue_matrix.toml)
+let mask = "";                // which cells are on, one character per cell
 
 function log(text) {
   const li = document.createElement("li");
@@ -123,44 +131,87 @@ events.onopen = () => { pill($("loopPill"), "Live loop: running", "ok"); $("vide
 events.onerror = () => pill($("loopPill"), "Live loop: not reachable", "bad");
 events.onmessage = (e) => {
   const msg = JSON.parse(e.data);
-  if (msg.type === "status") {
+  if (msg.type === "hello" && msg.grid) {
+    grid = msg.grid;
+    buildGrid();
+    showMask(grid.mask);
+  } else if (msg.type === "status") {
     lastStatusAt = Date.now();
     $("fps").textContent = msg.fps.toFixed(1);
     $("lat").textContent = msg.total_ms == null ? "-" : msg.total_ms.toFixed(0) + " ms";
     $("people").textContent = msg.people;
   } else if (msg.type === "cue") {
-    log(`cue ${msg.state} ${msg.behaviour} ${msg.part} person ${msg.person}` + (msg.command ? ` -> band "${msg.command}"` : ""));
-    if (msg.behaviour === "body_crossing" && msg.part === "arms") {
-      msg.state === "start" ? crossed.add(msg.person) : crossed.delete(msg.person);
-      showCue();
-    }
-    if (msg.command && $("forward").checked) send(msg.command);
+    const sent = msg.commands.length ? ` -> band ${msg.commands.join("  ")}` : "";
+    log(`cue ${msg.state} ${msg.behaviour} ${msg.part} person ${msg.person}${sent}`);
+    if (msg.mask) showMask(msg.mask);
+    forward(msg.commands);
+  } else if (msg.type === "band") {
+    log(`reminder -> band ${msg.commands.join("  ")}`);
+    forward(msg.commands);
   } else if (msg.type === "bye") {
     pill($("loopPill"), "Live loop: stopped", "bad");
     log("live loop stopped");
   }
 };
 
-function showCue() {
-  const on = crossed.size > 0;
-  $("cue").textContent = on ? "Arms crossed" : "Not crossed";
-  $("cue").className = on ? "on" : "";
+function forward(commands) {
+  if ($("forward").checked) for (const command of commands) send(command);
+}
+
+// ---- The 2 x 3 grid of cells ----
+function buildGrid() {
+  const box = $("grid");
+  box.replaceChildren();
+  box.style.gridTemplateColumns = `repeat(${grid.cols}, 1fr)`;
+  const byIndex = new Map(grid.cells.map((c) => [c.index, c]));
+  for (let i = 0; i < grid.rows * grid.cols; i++) {
+    const cell = byIndex.get(i);
+    const button = document.createElement("button");
+    button.id = "cell" + i;
+    button.disabled = !cell || !rx;
+    button.innerHTML = '<span class="num"></span><span class="name"></span>';
+    button.querySelector(".num").textContent = cell ? `Cell ${cell.cell}` : "unused";
+    button.querySelector(".name").textContent = cell ? cell.label : "";
+    if (cell) {
+      button.title = `Cues: ${cell.cues.join(", ")}\nPattern: ${cell.packet}`;
+      button.onclick = () => { send(cell.packet); log(`test ${cell.label} -> band ${cell.packet}`); };
+    }
+    box.append(button);
+  }
+}
+
+function showMask(newMask) {
+  mask = newMask;
+  if (!grid) return;
+  const on = [];
+  for (const cell of grid.cells) {
+    const lit = mask[cell.index] === "1";
+    $("cell" + cell.index).classList.toggle("on", lit);
+    if (lit) on.push(cell.label);
+  }
+  $("cueSummary").textContent = on.length ? "On: " + on.join(", ") + "." : "No cue on.";
 }
 
 // ---- Wristband over Web Bluetooth ----
 function setConnected(on) {
   $("connect").disabled = on;
-  for (const id of ["disconnect", "testDot", "testStatus", "fakeCue"]) $(id).disabled = !on;
+  for (const id of ["disconnect", "testDot", "testStatus"]) $(id).disabled = !on;
+  if (grid) for (const cell of grid.cells) $("cell" + cell.index).disabled = !on;
   pill($("bandPill"), on ? "Band: connected" : "Band: not connected", on ? "ok" : "");
 }
 
 function send(command) {
   if (!rx) return Promise.resolve();
-  const bytes = new TextEncoder().encode(command);
-  // One Bluetooth write at a time: overlapping writes fail with "GATT operation already in progress".
-  writeChain = writeChain
-    .then(() => (rx.writeValueWithoutResponse ? rx.writeValueWithoutResponse(bytes) : rx.writeValue(bytes)))
-    .catch((err) => log("band write failed: " + err.message));
+  // Every command is one line. Long pattern packets go out in 20-byte pieces and the band
+  // joins them until the newline.
+  const bytes = new TextEncoder().encode(command + "\n");
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const piece = bytes.slice(i, i + CHUNK);
+    // One Bluetooth write at a time: overlapping writes fail with "GATT operation already in progress".
+    writeChain = writeChain.then(() =>
+      rx.writeValueWithoutResponse ? rx.writeValueWithoutResponse(piece) : rx.writeValue(piece));
+  }
+  writeChain = writeChain.catch((err) => log("band write failed: " + err.message));
   return writeChain;
 }
 
@@ -186,7 +237,7 @@ async function connect() {
     });
     setConnected(true);
     log("band connected: " + (device.name || "unnamed"));
-    if (crossed.size) send("A");   // bring a band that joined late up to date
+    if (mask) send("M" + mask);   // bring a band that joined late up to date, without a buzz
   } catch (err) {
     if (err.name !== "NotFoundError") log("connect failed: " + err.message);  // NotFoundError = picker cancelled
   }
@@ -208,7 +259,6 @@ $("connect").onclick = connect;
 $("disconnect").onclick = disconnect;
 $("testDot").onclick = () => send("T");
 $("testStatus").onclick = () => send("S");
-$("fakeCue").onclick = () => { send("a").then(() => send("A")); log("sent a test arms cue"); };
 
 if (!navigator.bluetooth) {
   $("connect").disabled = true;

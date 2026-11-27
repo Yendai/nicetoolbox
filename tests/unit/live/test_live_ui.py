@@ -1,22 +1,13 @@
 import json
 import urllib.request
 
+from nicetoolbox.live.cue_matrix import CueMatrix, load_cue_config
 from nicetoolbox.live.cues import CueEvent
-from nicetoolbox.live.ui import UiServer, band_command
+from nicetoolbox.live.ui import UiServer
 
 
 def _event(behaviour="body_crossing", part="arms", state="start"):
     return CueEvent(behaviour, 0, part, state, 3.0, 90, 1.0)
-
-
-def test_arms_crossing_maps_to_band_commands():
-    assert band_command(_event(state="start")) == "A"
-    assert band_command(_event(state="end")) == "a"
-
-
-def test_cues_the_band_does_not_take_map_to_none():
-    assert band_command(_event(part="legs")) is None
-    assert band_command(_event(behaviour="eye_closure", part="both_eyes")) is None
 
 
 def _read_sse_message(stream) -> dict:
@@ -30,19 +21,28 @@ def _read_sse_message(stream) -> dict:
 
 
 def test_server_serves_the_page_and_pushes_cues():
-    ui = UiServer(port=0)
+    matrix = CueMatrix(load_cue_config())
+    ui = UiServer(port=0, grid=matrix.describe)
     try:
         assert ui.url.startswith("http://127.0.0.1:")
         page = urllib.request.urlopen(ui.url, timeout=5).read().decode()
         assert "navigator.bluetooth" in page
 
         stream = urllib.request.urlopen(ui.url + "events", timeout=5)
-        assert _read_sse_message(stream) == {"type": "hello"}
-        ui.publish_event(_event())
+        hello = _read_sse_message(stream)
+        assert hello["type"] == "hello"
+        assert [c["label"] for c in hello["grid"]["cells"]][1] == "Arms crossed"
+
+        event = _event()
+        ui.publish_event(event, matrix.update(event), matrix.mask)
         message = _read_sse_message(stream)
         assert message["type"] == "cue"
-        assert message["command"] == "A"
+        assert message["commands"] == ["P010000:200,150;010000:200,0", "M010000"]
+        assert message["mask"] == "010000"
         assert message["part"] == "arms" and message["state"] == "start"
+
+        ui.publish_commands(["P010000:200,150;010000:200,0"])
+        assert _read_sse_message(stream) == {"type": "band", "commands": ["P010000:200,150;010000:200,0"]}
         stream.close()
     finally:
         ui.close()

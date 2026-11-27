@@ -86,44 +86,58 @@ for most of a minute, the baseline drifts down with them and the cue ends; tune 
 ## Web page and wristband (`--ui`)
 
 ```bash
-envs/live/bin/python -m nicetoolbox.live --source 0 --detect arms --ui
+envs/live/bin/python -m nicetoolbox.live --source 0 --detect all --ui
 ```
 
 This prints `Web page: http://127.0.0.1:8765/`. Open it in **Chrome or Edge** on the same computer.
-The page shows the camera with the overlay, whether the arms are crossed, frame rate and delay,
-and a log. **Connect band** pairs with the wristband over Bluetooth LE; after that every cue that
-has a band command is sent to the band, and **Test buzz**, **Test status motor** and **Send arms
-cue** let you check the band without crossing your arms.
+The page shows the camera with the overlay, the band's 2 x 3 grid of cues (lit while on), frame
+rate and delay, and a log. **Connect band** pairs with the wristband over Bluetooth LE; after that
+every cue change is sent to the band. Click a cell to feel its pattern; **Test all motors** runs
+dots 1 to 6 in turn, **Test status motor** buzzes the status motor.
 
 How the pieces talk:
 
 ```
-camera -> Python live loop --(Server-Sent Events, 127.0.0.1)--> page in Chrome --(Web Bluetooth)--> XIAO nRF52840 -> motor
+camera -> Python live loop --(Server-Sent Events, 127.0.0.1)--> page in Chrome --(Web Bluetooth)--> XIAO nRF52840 -> 6 motors
 ```
 
-- Python only decides *which* command a cue maps to (`BAND_COMMANDS` in `ui.py`: arms crossed
-  start = `A`, end = `a`). It needs no Bluetooth library.
-- The page writes the command to the band's Nordic UART service (the standard "serial over
-  Bluetooth LE" service, so phone apps such as nRF Connect can also send test commands).
-- The band buzzes only when a cue **starts** (change-only). While connected the page sends a
-  heartbeat `H` every 10 s as long as frames are arriving; if the band hears nothing for 30 s, or
-  the page disappears without saying goodbye, it buzzes the status motor three times and turns its
-  LED red, so a stalled system is never silent.
+- **The cue matrix** (`cue_matrix.py`, laid out by [`cue_matrix.toml`](cue_matrix.toml), or your own
+  file with `--cue-config`) decides which detector cues light which cell and what pattern a cell
+  plays when it turns on. The default grid:
+
+  | | Column 1 | Column 2 | Column 3 |
+  |---|---|---|---|
+  | **Row 1** | 11 Eyes closed | 12 Arms crossed | 13 Hand closed |
+  | **Row 2** | 21 Gaze broken | 22 Legs crossed | 23 Fidgeting |
+
+  Gaze and fidgeting have no live detector yet, so cells 21 and 23 stay off until one exists.
+- A cell is on while any of its cues is active (any person, any matching part). When it turns
+  on, its pattern goes to the band as one packet (`P...`); when anything changes, the new state of
+  all cells follows (`M...`). Turning off sends no buzz (change-only). Optional reminders replay a
+  pattern while a cell stays on (`repeat_every` in the config).
+- Python needs no Bluetooth library. The page writes each command, ending in a newline, to the
+  band's Nordic UART service in 20-byte pieces (phone apps such as nRF Connect can send test
+  commands too).
+- While connected the page sends a heartbeat `H` every 10 s as long as frames are arriving; if the
+  band hears nothing for 30 s, or the page disappears without saying goodbye, it buzzes the status
+  motor three times and turns its LED red, so a stalled system is never silent.
 - The server listens on 127.0.0.1 only: the video shows clients and must not reach the network.
 
 Band firmware: [`band/band_receiver/band_receiver.ino`](band/band_receiver/band_receiver.ino)
 (Arduino IDE, board "Seeed XIAO nRF52840" from the non-mbed "Seeed nRF52 Boards" package). The
-same commands work from the Serial Monitor at 115200 baud, so the band can be tested before the
-Python side runs.
+band plays whatever pattern it is sent, so new patterns need no new firmware. The same commands
+work from the Serial Monitor at 115200 baud with the line ending set to "Newline".
 
-| Command | Band does |
+| Command (one line) | Band does |
 |---|---|
-| `A` | Arms crossed cue started: two short buzzes on dot 1 (only if it was not already on) |
-| `a` | Arms cue ended: no buzz |
-| `T` / `S` | Test buzz on dot 1 / on the status motor |
+| `P010000:200,150;010000:200,0` | Play a pattern. Each step: 6 dots (row 1 then row 2, `1` = on) for *on* ms, then all off for *off* ms. Up to 16 steps; up to 4 patterns wait their turn |
+| `M010000` | The current state of all cells (no buzz) |
+| `T` / `S` | Test dots 1 to 6 in turn / the status motor |
 | `H` | Heartbeat; after the first one, 30 s of silence is a fault |
 | `X` | The page disconnects on purpose: no fault buzz |
 | `?` | Print state |
+
+Dots 1 to 6 (cells 11, 12, 13, 21, 22, 23) are pins D0, D1, D3, D4, D5, D8; the status motor is D9.
 
 ## What the latency numbers mean
 

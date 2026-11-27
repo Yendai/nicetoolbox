@@ -7,9 +7,10 @@ The live loop runs as before. With --ui it also starts this server on the same m
     GET /events      Server-Sent Events: each cue as it fires, plus a status line about once a second
     GET /video.mjpg  the overlay frames as a motion-JPEG stream (only encoded while a page watches)
 
-The page connects to the wristband itself with Web Bluetooth (Chrome or Edge) and forwards each
-cue's band command over the Nordic UART service. Python never talks Bluetooth: it only says
-which command a cue maps to (BAND_COMMANDS below), so the mapping lives in one tested place.
+The page connects to the wristband itself with Web Bluetooth (Chrome or Edge) and forwards the
+band commands each cue produces over the Nordic UART service. Python never talks Bluetooth: the
+CueMatrix (cue_matrix.py, laid out by cue_matrix.toml) decides which commands a cue becomes, and
+this server only carries them to the page, with the 2 x 3 grid for display.
 
 Only the standard library is used. The server listens on 127.0.0.1 only, because the video shows
 therapy clients and must not be reachable from the network.
@@ -23,18 +24,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PAGE = os.path.join(os.path.dirname(__file__), "ui", "index.html")
 
-# (behaviour, part, state) -> one-character command the band understands. See
-# nicetoolbox/live/band/band_receiver/band_receiver.ino for what the band does with each one.
-BAND_COMMANDS = {
-    ("body_crossing", "arms", "start"): "A",
-    ("body_crossing", "arms", "end"): "a",
-}
-
-
-def band_command(event):
-    """The band command for a CueEvent, or None if the band does not take this cue (yet)."""
-    return BAND_COMMANDS.get((event.behaviour, event.part, event.state))
-
 
 class UiServer:
     """
@@ -42,9 +31,12 @@ class UiServer:
 
     Args:
         port (int): Port on 127.0.0.1. 0 picks a free one (see .url).
+        grid (callable): Returns the cue grid (CueMatrix.describe()) sent to each page as it
+            connects, so a page opened mid-session shows the current state.
     """
 
-    def __init__(self, port: int = 8765):
+    def __init__(self, port: int = 8765, grid=None):
+        self._grid = grid
         self._clients: list[queue.Queue] = []
         self._lock = threading.Lock()
         self._frame = None  # latest JPEG bytes
@@ -73,11 +65,16 @@ class UiServer:
             for client in self._clients:
                 client.put(data)
 
-    def publish_event(self, event) -> None:
-        """Send a CueEvent, with the band command it maps to (or null)."""
-        message = {"type": "cue", "command": band_command(event)}
+    def publish_event(self, event, commands=(), mask=None) -> None:
+        """Send a CueEvent, the band commands it produced (sent in order) and the grid's new state."""
+        message = {"type": "cue", "commands": list(commands), "mask": mask}
         message.update(vars(event))
         self.publish(message)
+
+    def publish_commands(self, commands) -> None:
+        """Send band commands that no cue produced this frame, e.g. reminders."""
+        if commands:
+            self.publish({"type": "band", "commands": list(commands)})
 
     def publish_frame(self, jpeg: bytes) -> None:
         with self._frame_ready:
@@ -133,7 +130,8 @@ class UiServer:
                 with server._lock:
                     server._clients.append(client)
                 try:
-                    self.wfile.write(b'data: {"type": "hello"}\n\n')
+                    hello = {"type": "hello", "grid": server._grid() if server._grid else None}
+                    self.wfile.write(f"data: {json.dumps(hello)}\n\n".encode())
                     self.wfile.flush()
                     while True:
                         try:
