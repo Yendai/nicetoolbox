@@ -139,6 +139,52 @@ work from the Serial Monitor at 115200 baud with the line ending set to "Newline
 
 Dots 1 to 6 (cells 11, 12, 13, 21, 22, 23) are pins D0, D1, D3, D4, D5, D8; the status motor is D9.
 
+## Recording stand-in training data
+
+`nicetoolbox.live.record` saves keypoints from the webcam as labelled takes, for training and
+testing detectors later. You set the label first, then record as many takes as you like:
+
+```
+python -m nicetoolbox.live.record --label arms_crossed --person p01
+```
+
+In the window, SPACE starts a take after a 3 s countdown and stops it, D deletes the last take
+and Q quits. To record hands-free, let the takes run by themselves:
+
+```
+python -m nicetoolbox.live.record --label arms_crossed --person p01 --takes 10 --take-seconds 8
+```
+
+Each take is one file, `recordings/<label>/<person>_<date>-<time>.npz`, and `recordings/takes.csv`
+lists every take with its length and how often the pose and hands were found. Read one back with
+`load_take(path)` from `nicetoolbox.live.record`: it gives a `meta` dict and one array per part,
+frames first, with NaN where a point was not seen.
+
+| Array | Shape per frame | Contents |
+|---|---|---|
+| `timestamps` | scalar | Seconds from the take's first frame |
+| `pose` | 33 x 4 | MediaPipe pose points: x, y in pixels, z depth, visibility |
+| `pose_world` | 33 x 3 | The same points in metres, centred on the hips |
+| `left_hand`, `right_hand` | 21 x 3 | Hand points: x, y in pixels, z depth |
+| `left_hand_world`, `right_hand_world` | 21 x 3 | Hand points in metres |
+| `hand_score` | 2 | Left and right hand confidence, 0 = not seen |
+| `face`, `face_blendshapes` | 478 x 3, 52 | Only with `--parts bodies,hands,faces` |
+
+Tips:
+
+- The whole take carries one label, so get into the behaviour during the countdown and hold it
+  until the take stops.
+- Record `--label none` takes too: sitting naturally, talking, moving your hands. A model learns a
+  behaviour from the contrast with everything else.
+- Use a different `--person` id for each volunteer, so later tests can be run on people the model
+  never saw. Ask each volunteer's consent before recording, even for keypoints only.
+- Vary what changes in real sessions: clothing, lighting, chair, distance, which arm is on top.
+  `--notes "long sleeves, lamp off"` saves a note with each take.
+- `--save-video` also keeps each take's video, so labels can be checked or refined in ELAN.
+  Frame n of the video is row n of the take.
+- The file is never mirrored, so left and right are the person's own; `--mirror-preview` flips
+  only the window.
+
 ## What the latency numbers mean
 
 | Column | Meaning |

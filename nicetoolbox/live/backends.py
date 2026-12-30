@@ -123,6 +123,24 @@ class Observation:
     hands: list[PersonHands] = field(default_factory=list)
     faces: list[PersonEyes] = field(default_factory=list)
     bodies: list[PersonBody] = field(default_factory=list)
+    raw: dict = None  # every landmark of the first person, when the backend keeps them (see RAW_FIELDS)
+
+
+# What MediapipeBackend(keep_raw=True) puts in Observation.raw: name -> shape. Image points are
+# x, y in pixels and z in MediaPipe's relative depth; world points are metres from the hips (pose)
+# or the hand's centre (hands). Pose points keep MediaPipe's 33-point order, so record unmirrored
+# frames (mirrored=False) for the sides to be the person's own.
+RAW_FIELDS = {
+    "pose": (33, 4),  # x, y, z, visibility
+    "pose_world": (33, 3),
+    "left_hand": (21, 3),
+    "right_hand": (21, 3),
+    "left_hand_world": (21, 3),
+    "right_hand_world": (21, 3),
+    "hand_score": (2,),  # left, right handedness score; 0 = hand not seen
+    "face": (478, 3),
+    "face_blendshapes": (52,),
+}
 
 
 def _download(url: str, path: str) -> str:
@@ -160,6 +178,8 @@ class MediapipeBackend:
         device (str): "cpu" or "gpu" (GPU delegate; not available on every platform).
         face_roi (tuple): Optional (x, y, width, height) in pixels for the face model; hands still
             use the whole frame. Results are in full-frame coordinates either way.
+        keep_raw (bool): Also put every landmark of the first person in Observation.raw (see
+            RAW_FIELDS), for recording training data. Missing parts are NaN.
     """
 
     name = "mediapipe"
@@ -175,12 +195,15 @@ class MediapipeBackend:
         mirrored: bool = False,
         device: str = "cpu",
         face_roi=None,
+        keep_raw: bool = False,
     ):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
         self._mp = mp
         self.mirrored = mirrored
+        self.keep_raw = keep_raw
+        self.parts = tuple(parts)
         self.face_roi = tuple(int(v) for v in face_roi) if face_roi else None
         delegate = BaseOptions.Delegate.GPU if device == "gpu" else BaseOptions.Delegate.CPU
 
@@ -199,7 +222,10 @@ class MediapipeBackend:
         if "faces" in parts:
             self.face_landmarker = vision.FaceLandmarker.create_from_options(
                 vision.FaceLandmarkerOptions(
-                    base_options=base_options("faces"), running_mode=vision.RunningMode.VIDEO, num_faces=num_faces
+                    base_options=base_options("faces"),
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_faces=num_faces,
+                    output_face_blendshapes=keep_raw,
                 )
             )
         if "bodies" in parts:
@@ -229,11 +255,17 @@ class MediapipeBackend:
             return np.array([[lm.x * width + dx, lm.y * height + dy] for lm in points])
 
         observation = Observation()
+        raw = observation.raw = self._empty_raw() if self.keep_raw else None
+
+        def points3d(landmarks, size=(1, 1), offset=(0, 0)):
+            (width, height), (dx, dy) = size, offset
+            return np.array([[lm.x * width + dx, lm.y * height + dy, lm.z] for lm in landmarks])
+
         if self.hand_landmarker:
             result = self.hand_landmarker.detect_for_video(to_mp_image(rgb), ts_ms)
             size = (image.shape[1], image.shape[0])
             person = PersonHands.empty()
-            for landmarks, handedness in zip(result.hand_landmarks, result.handedness):
+            for i, (landmarks, handedness) in enumerate(zip(result.hand_landmarks, result.handedness)):
                 label = handedness[0].category_name.lower()  # "left" / "right"
                 if self.mirrored:
                     label = "right" if label == "left" else "left"
@@ -243,6 +275,11 @@ class MediapipeBackend:
                     continue
                 person.coords[side] = to_pixels(landmarks, size)
                 person.confidence[side] = np.full(POINTS_PER_HAND, score)
+                if raw is not None:
+                    raw[side] = points3d(landmarks, size)
+                    raw["hand_score"][0 if label == "left" else 1] = score
+                    if i < len(result.hand_world_landmarks):
+                        raw[f"{side}_world"] = points3d(result.hand_world_landmarks[i])
             observation.hands.append(person)
 
         if self.face_landmarker:
@@ -255,6 +292,10 @@ class MediapipeBackend:
                 for side, indices in MEDIAPIPE_EYE_POINTS.items():
                     eyes.coords[side] = to_pixels(landmarks, size, (x, y), indices)
                     eyes.confidence[side] = np.ones(POINTS_PER_EYE)
+                if raw is not None and not observation.faces:
+                    raw["face"] = points3d(landmarks, size, (x, y))
+                    if result.face_blendshapes:
+                        raw["face_blendshapes"] = np.array([b.score for b in result.face_blendshapes[0]])
                 observation.faces.append(eyes)
 
         if self.pose_landmarker:
@@ -268,8 +309,18 @@ class MediapipeBackend:
                     point = landmarks[index]
                     body.coords[name] = np.array([point.x * width, point.y * height])
                     body.confidence[name] = float(point.visibility)
+                if raw is not None and not observation.bodies:
+                    raw["pose"] = np.array([[p.x * width, p.y * height, p.z, p.visibility] for p in landmarks])
+                    if result.pose_world_landmarks:
+                        raw["pose_world"] = points3d(result.pose_world_landmarks[0])
                 observation.bodies.append(body)
         return observation
+
+    @staticmethod
+    def _empty_raw() -> dict:
+        raw = {name: np.full(shape, np.nan) for name, shape in RAW_FIELDS.items()}
+        raw["hand_score"][:] = 0.0
+        return raw
 
     def close(self) -> None:
         for landmarker in (self.hand_landmarker, self.face_landmarker, self.pose_landmarker):
