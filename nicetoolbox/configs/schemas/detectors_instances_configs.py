@@ -508,7 +508,7 @@ class HandClosureConfig(BaseAlgorithmConfig):
 class BodyCrossingConfig(BaseAlgorithmConfig):
     visualize: bool
     camera_names: str | list[str]
-    margin: float  # crossing score (shoulder widths) above which limbs count as crossed
+    margin: float  # crossed when the closest point is nearer than 0.5 - margin shoulder widths to the opposite shoulder
     min_confidence: float  # keypoints below this confidence count as missing
     min_width_ratio: float = Field(ge=0.0)  # shoulder width / torso length below which a frame is NaN
     min_duration: float = Field(ge=0.0)  # seconds a crossing must be held to count

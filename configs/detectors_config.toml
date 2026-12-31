@@ -541,7 +541,7 @@ hand_joints_2d = { component = "hand_joints", algorithm = "rtmpose_l_wholebody",
 algorithm_type = "body_crossing"
 camera_names = ["view_left", "view_right"]
 visualize = true
-margin = 0.1             # crossing score (shoulder widths) above which limbs count as crossed (uncrossed ~ -1, folded arms ~ +0.5 to +1); tune on annotated data
+margin = 0.05            # crossed when the closest wrist/knee/ankle is nearer than 0.5 - margin shoulder widths to the opposite shoulder (score uncrossed ~ -0.5, folded arms ~ +0.45); tune on annotated data
 min_confidence = 0.3     # body keypoints below this confidence count as missing
 min_width_ratio = 0.35   # shoulder width / torso length below which the person is too side-on to judge (frontal ~0.8); 0 = off
 min_duration = 2.0       # seconds a crossing must be held to count (passing a hand across the body should not)

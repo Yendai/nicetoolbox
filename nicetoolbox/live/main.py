@@ -6,6 +6,8 @@ Run from the repository root:
     python -m nicetoolbox.live --source 0                          # webcam 0, eye closure, MediaPipe on CPU
     python -m nicetoolbox.live --source 0 --detect eyes,hands      # eye and hand closure together
     python -m nicetoolbox.live --source 0 --detect arms --show     # crossed arms, with an overlay window
+    python -m nicetoolbox.live --source 0 --detect arms --ui       # crossed arms, web page + wristband
+    python -m nicetoolbox.live --source 0 --detect all --ui        # every live detector on the 2 x 3 band
     python -m nicetoolbox.live --source clip.mp4 --show            # video file with an overlay window
     python -m nicetoolbox.live --backend rtmlib --device cuda --source 0
 """
@@ -21,6 +23,7 @@ import numpy as np
 from ..detectors.feature_detectors.hand_closure.utils import FINGERS, HAND_SIDES, WRIST
 from .backends import EYE_SIDES, create_backend
 from .body_crossing import LiveBodyCrossing
+from .cue_matrix import CueMatrix, load_cue_config
 from .eye_closure import LiveEyeClosure
 from .hand_closure import LiveHandClosure
 from .latency import LatencyTracker
@@ -88,14 +91,14 @@ def print_event(event) -> None:
     )
 
 
-def make_overlay(face_roi=None, crossing_parts=()):
-    """Return an on_frame callback that shows keypoints, scores and states in a window."""
+def make_drawer(face_roi=None, crossing_parts=()):
+    """Return draw(frame, observation, results) -> a copy of the image with keypoints, scores and states."""
     import cv2
 
     font = cv2.FONT_HERSHEY_SIMPLEX
     red, green = (0, 0, 255), (0, 200, 0)
 
-    def on_frame(frame, observation, results):
+    def draw(frame, observation, results):
         image = frame.image.copy()
         if face_roi:
             x, y, w, h = face_roi
@@ -141,9 +144,54 @@ def make_overlay(face_roi=None, crossing_parts=()):
                 anchor = body.coords["left_shoulder" if limb == "arms" else "left_hip"].astype(int) + [10, -10]
                 label = f"{limb} {score:+.2f}{' CROSSED' if state == 1.0 else ''}"
                 cv2.putText(image, label, tuple(anchor), font, 0.6, color, 2)
+        return image
 
-        cv2.imshow("nicetoolbox live", image)
+    return draw
+
+
+def make_overlay(face_roi=None, crossing_parts=()):
+    """Return an on_frame callback that shows keypoints, scores and states in a window."""
+    import cv2
+
+    draw = make_drawer(face_roi, crossing_parts)
+
+    def on_frame(frame, observation, results):
+        cv2.imshow("nicetoolbox live", draw(frame, observation, results))
         return (cv2.waitKey(1) & 0xFF) != ord("q")
+
+    return on_frame
+
+
+def make_ui_publisher(ui, latency, face_roi=None, crossing_parts=(), video_fps=15.0):
+    """
+    Return an on_frame callback that feeds the web page: the overlay as JPEG (only while a page
+    shows it, at most video_fps) and a status message about once a second.
+    """
+    import cv2
+
+    draw = make_drawer(face_roi, crossing_parts)
+    last = {"video": 0.0, "status": time.perf_counter(), "rows": 0}
+
+    def on_frame(frame, observation, results):
+        now = time.perf_counter()
+        if ui.wants_video and now - last["video"] >= 1.0 / video_fps:
+            last["video"] = now
+            ok, jpeg = cv2.imencode(".jpg", draw(frame, observation, results), [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if ok:
+                ui.publish_frame(jpeg.tobytes())
+        if now - last["status"] >= 1.0:
+            recent = latency.rows[last["rows"] :]
+            ui.publish(
+                {
+                    "type": "status",
+                    "fps": len(recent) / (now - last["status"]),
+                    "total_ms": float(np.median([r["total_ms"] for r in recent])) if recent else None,
+                    "stream_time": frame.timestamp,
+                    "people": len(observation.bodies or observation.faces or observation.hands or []),
+                }
+            )
+            last["status"], last["rows"] = now, len(latency.rows)
+        return True
 
     return on_frame
 
@@ -151,7 +199,9 @@ def make_overlay(face_roi=None, crossing_parts=()):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run feature detectors live and report per-frame latency.")
     parser.add_argument("--source", default="0", help="Webcam index (e.g. 0) or a video file path.")
-    parser.add_argument("--detect", default="eyes", help="Comma-separated detectors: eyes, hands, arms, legs.")
+    parser.add_argument(
+        "--detect", default="eyes", help="Comma-separated detectors: eyes, hands, arms, legs, or all of them: all."
+    )
     parser.add_argument("--backend", choices=["mediapipe", "rtmlib"], default="mediapipe")
     parser.add_argument(
         "--device",
@@ -178,23 +228,44 @@ def parse_args(argv=None):
     parser.add_argument(
         "--crossing-margin",
         type=float,
-        default=0.1,
-        help="Score (shoulder widths) above which limbs are crossed.",
+        default=0.05,
+        help="Score above which limbs are crossed: closest wrist nearer than 0.5 - margin shoulder widths "
+        "to the opposite shoulder.",
     )
     parser.add_argument("--crossing-min-duration", type=float, default=2.0, help="Seconds limbs stay crossed per cue.")
     parser.add_argument(
         "--crossing-max-gap", type=float, default=0.5, help="Seconds limbs may go unseen without ending a crossing."
+    )
+    parser.add_argument(
+        "--crossing-end-hold",
+        type=float,
+        default=0.5,
+        help="Seconds limbs must look uncrossed before a crossing ends (0 = the first uncrossed frame).",
     )
     parser.add_argument("--pose-model", default="lite", choices=["lite", "full", "heavy"], help="MediaPipe pose size.")
     parser.add_argument("--min-confidence", type=float, default=0.3)
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--no-realtime", action="store_true", help="Process a video file as fast as possible.")
     parser.add_argument("--show", action="store_true", help="Show an overlay window (press q to quit).")
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Serve a web page on 127.0.0.1 with the camera, cues and a wristband connection (Chrome or Edge).",
+    )
+    parser.add_argument("--ui-port", type=int, default=8765, help="Port for --ui.")
+    parser.add_argument(
+        "--cue-config",
+        default=None,
+        help="Which cues light which cell of the band's 2 x 3 grid, and their vibration patterns "
+        "(default: nicetoolbox/live/cue_matrix.toml).",
+    )
     parser.add_argument("--out-dir", default=None, help="Write latency.csv, cues.jsonl and summary.json here.")
     parser.add_argument("--report-every", type=float, default=5.0, help="Seconds between latency printouts (0 = off).")
     args = parser.parse_args(argv)
 
     args.detect = [d.strip() for d in args.detect.split(",") if d.strip()]
+    if "all" in args.detect:
+        args.detect = list(DETECTORS)
     unknown = [d for d in args.detect if d not in DETECTORS]
     if unknown or not args.detect:
         parser.error(f"--detect takes a comma-separated list of {sorted(DETECTORS)}, got {args.detect}")
@@ -237,6 +308,7 @@ def main(argv=None) -> dict:
                 args.min_confidence,
                 min_duration=args.crossing_min_duration,
                 max_gap_duration=args.crossing_max_gap,
+                end_duration=args.crossing_end_hold,
             )
         )
 
@@ -248,19 +320,41 @@ def main(argv=None) -> dict:
         cue_file = open(os.path.join(args.out_dir, "cues.jsonl"), "w")  # noqa: SIM115
     latency = LatencyTracker(csv_path)
 
+    matrix = CueMatrix(load_cue_config(args.cue_config))
+
+    ui = None
+    if args.ui:
+        from .ui import UiServer
+
+        ui = UiServer(args.ui_port, grid=matrix.describe)
+        print(f"Web page: {ui.url}  (open it in Chrome or Edge to see cues and connect the band)", flush=True)
+
     def on_event(event):
         print_event(event)
+        commands = matrix.update(event)
+        for command in commands:
+            print(f"           BAND {command}", flush=True)
         if cue_file:
-            cue_file.write(json.dumps(dataclasses.asdict(event)) + "\n")
+            cue_file.write(json.dumps({**dataclasses.asdict(event), "band": commands}) + "\n")
             cue_file.flush()
+        if ui:
+            ui.publish_event(event, commands, matrix.mask)
 
     overlay = make_overlay(args.face_roi, crossing_parts) if args.show else None
+    publisher = make_ui_publisher(ui, latency, args.face_roi, crossing_parts) if ui else None
     last_report = [time.perf_counter()]
 
     def on_frame(frame, observation, results):
         if args.report_every and time.perf_counter() - last_report[0] >= args.report_every:
             last_report[0] = time.perf_counter()
             print(LatencyTracker.format(latency.summary()), flush=True)
+        reminders = matrix.tick(frame.timestamp)
+        for command in reminders:
+            print(f"[{frame.timestamp:8.2f}s] BAND {command} (reminder)", flush=True)
+        if ui:
+            ui.publish_commands(reminders)
+        if publisher:
+            publisher(frame, observation, results)
         return overlay(frame, observation, results) if overlay else True
 
     try:
@@ -280,6 +374,8 @@ def main(argv=None) -> dict:
         latency.close()
         if cue_file:
             cue_file.close()
+        if ui:
+            ui.close()
         if args.show:
             import cv2
 

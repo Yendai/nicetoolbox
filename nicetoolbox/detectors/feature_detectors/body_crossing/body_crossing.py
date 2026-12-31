@@ -26,10 +26,10 @@ class BodyCrossing(BaseFeature):
     """
     Detects crossed arms and crossed legs from upstream 2D body keypoints.
 
-    For the arms (wrists) and the legs (knees, ankles) it computes how far the left and the right
-    point have swapped sides across the body (see utils.calculate_crossing_scores) and marks the
-    limbs crossed where the score is above `margin`. The margin keeps hands clasped in the lap or
-    knees pressed together, which sit right at the midline, from flickering in and out. Gaps of
+    For the arms (wrists) and the legs (knees, ankles) it computes how close any one point has come
+    to the opposite shoulder (see utils.calculate_crossing_scores) and marks the limbs crossed where
+    the score is above `margin`, so one arm across the body counts. The margin keeps hands clasped
+    in the lap or knees pressed together, which sit right at the midline, from flickering in and out. Gaps of
     at most max_gap_duration between two equal states are filled, and with min_duration set only
     crossings held at least that long are kept, so passing a hand across the body does not count.
 
