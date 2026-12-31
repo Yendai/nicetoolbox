@@ -185,6 +185,16 @@ Tips:
 - The file is never mirrored, so left and right are the person's own; `--mirror-preview` flips
   only the window.
 
+### Scoring takes
+
+`python -m nicetoolbox.live.score_takes --dir recordings --plot` plays every take through the live
+arms-crossed detector with the live loop's settings (`--margin`, `--min-duration`, `--end-hold`
+change them). It prints a row per take (share of frames seen, share crossed, whether and when a
+cue fired, score percentiles), then per label: how many `arms_crossed` takes were caught and how
+many takes of every other label raised a false cue, and whether any margin would separate the
+two groups. The table goes to `recordings/score_report.csv` and the plot of every take's score
+to `recordings/score_plot.png`. Takes labelled `session` are skipped until they have ELAN times.
+
 ## What the latency numbers mean
 
 | Column | Meaning |

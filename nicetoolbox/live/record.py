@@ -134,7 +134,7 @@ class Take:
     def _seen(key: str, arrays: dict) -> str:
         """Share of frames where the pose (or at least one hand) was found, e.g. "0.97"; "" if not recorded."""
         if key == "pose" and "pose" in arrays:
-            return f"{np.mean(~np.isnan(arrays['pose'][:, 0, 0])):.2f}"
+            return f"{np.mean(~np.isnan(arrays['pose'][:, :, 0]).any(axis=1)):.2f}"
         if key == "hands" and "hand_score" in arrays:
             return f"{np.mean(arrays['hand_score'].max(axis=1) > 0):.2f}"
         return ""
